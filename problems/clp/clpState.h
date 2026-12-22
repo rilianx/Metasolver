@@ -8,6 +8,7 @@
 #ifndef CLPSTATE_H_
 #define CLPSTATE_H_
 
+#include <random>
 #include <string>
 #include <vector>
 #include <list>
@@ -78,6 +79,12 @@ public:
 	void translate(long dx, long dy, int r=0);
 
 	virtual int get_best_actions(ActionEvaluator* evl, list< Action* >& bactions, int n) const;
+
+	/**
+	 * Accion al azar entre las que tienen una evaluacion de al menos (1-d) veces la mejor en el
+	 * espacio seleccionado (lista restringida de candidatos de GRASP). NULL si no hay acciones
+	 */
+	Action* random_action(VCS_Function& vcs, double d, mt19937& rng) const;
 
 	int get_n_valid_blocks() const {return valid_blocks.size();}
 
@@ -168,6 +175,9 @@ public:
 
 	/** la base [x1,x2] x [y1,y2] de una caja esta apoyada en las caras faces */
 	static bool box_supported(long x1, long y1, long x2, long y2, const vector<Face>& faces);
+
+	//los bloques se evaluan por su volumen en vez de VCS (cargador simple, ver load_random)
+	static bool volume_eval;
 
 	//penalizacion de la desviacion del centro de gravedad en get_value
 	static double cog_penalty;

@@ -231,7 +231,31 @@ struct Params {
 };
 
 //tiempo (s de CPU) de la generacion de bloques y de la busqueda, y cantidad de cargas con BSG
-static double tm_gen=0, tm_search=0; static long n_bsg=0;
+static double tm_gen=0, tm_search=0; static long n_bsg=0, n_constr=0;
+
+//cargador de un ULD (--loader): bsg o, para medir el aporte de BSG, un constructivo aleatorizado
+//que se repite hasta el tiempo limite: con cajas individuales evaluadas por su volumen (grasp) o
+//con bloques evaluados con VCS (rvcs)
+static bool random_loader=false;
+//la lista restringida de cada construccion usa una proporcion al azar en [0, grasp_d]
+static double grasp_d=0.3;
+static mt19937 rng(1);
+
+/** construcciones aleatorizadas desde s0 hasta el tiempo limite o el valor target; retorna la mejor */
+static clpState* load_random(const clpState& s0, VCS_Function& vcs, double time, clock_t begin, double target){
+	clpState* best=NULL;
+	uniform_real_distribution<double> unif(0.0, grasp_d);
+	do{
+		clpState* s = static_cast<clpState*>(s0.clone());
+		//la primera construccion es la greedy
+		double d = best? unif(rng) : 0.0;
+		while(Action* a = s->random_action(vcs, d, rng)){ s->transition(*a); delete a; }
+		n_constr++;
+		if(!best || s->get_value() > best->get_value()){ delete best; best=s; }
+		else delete s;
+	}while(best->get_value() < target-1e-12 && double(clock()-begin)/CLOCKS_PER_SEC < time);
+	return best;
+}
 
 /** carga el ULD u con las cajas left usando BSG (P.time segundos de busqueda) */
 static Load load_bsg(const ULD& u, const vector<int>& left, const Params& P,
@@ -275,19 +299,24 @@ static Load load_bsg(const ULD& u, const vector<int>& left, const Params& P,
 		for(size_t t=0; t<left.size(); t++)
 			vleft += clpState::must_w*(double) min(left[t], clpState::must[t])*clpState::types[t]->getVolume();
 	}
-	de->set_target(vleft/((double) u.L*u.W*u.H));
+	double target=vleft/((double) u.L*u.W*u.H);
+	de->set_target(target);
 
 	//el tiempo limite es para la busqueda (sin la generacion de bloques)
 	clock_t begin_time=clock();
 
 	//la salida de la busqueda se descarta
 	streambuf* buf=cout.rdbuf(NULL);
-	State* s_copy = s0->clone();
-	de->run(*s_copy, P.time, begin_time);
+	clpState* best=NULL;
+	if(random_loader) best = load_random(*s0, *vcs, P.time, begin_time, target);
+	else{
+		State* s_copy = s0->clone();
+		de->run(*s_copy, P.time, begin_time);
+		if(de->get_best_state()) best = static_cast<clpState*>(de->get_best_state()->clone());
+	}
 	cout.rdbuf(buf);
 	tm_search+=double(clock()-begin_time)/CLOCKS_PER_SEC;
 
-	clpState* best = de->get_best_state()? static_cast<clpState*>(de->get_best_state()->clone()) : NULL;
 	if(best){
 		//se desplaza la carga para centrar el centro de gravedad
 		long dx, dy;
@@ -656,6 +685,9 @@ int main(int argc, char** argv){
 	args::ValueFlag<double> _theta(parser, "double", "Select the next ULD type among the candidates (rule of Hessler et al.) by loading each one and maximizing loaded volume - theta * ULD volume (negative: rule of Hessler et al. alone). Default: 0.2316", {"theta"});
 	args::ValueFlag<double> _improve_time(parser, "double", "Time limit of BSG in the improvement phases (insertion and reduction), relative to -t. Default: 0.1", {"improve_time"});
 	args::ValueFlag<double> _must_w(parser, "double", "Limited ULDs: extra weight, in the value of the loadings and in the evaluation of the blocks, of the boxes that fit in no other available ULD and of the prioritized boxes of the restarts (0: no priority). Default: 10", {"must_w"});
+	args::ValueFlag<string> _loader(parser, "string", "Loader of each ULD: bsg, grasp (randomized construction with single boxes evaluated by volume) or rvcs (randomized construction with blocks evaluated with VCS). Default: bsg", {"loader"});
+	args::ValueFlag<double> _grasp_d(parser, "double", "Loaders grasp and rvcs: maximum relative loss of the evaluation of the candidates. Default: 0.3", {"grasp_d"});
+	args::ValueFlag<int> _seed(parser, "int", "Seed of the loaders grasp and rvcs. Default: 1", {"seed"});
 	args::ValueFlag<int> _restarts(parser, "int", "Limited ULDs: maximum number of restarts of the construction prioritizing the boxes left unloaded. Default: 3", {"restarts"});
 	args::ValueFlag<int> _reduce_new(parser, "int", "Reduction of the volume: maximum number of new ULDs for the boxes that are not inserted into the other ULDs (1 or 2). Default: 2", {"reduce_new"});
 	args::Flag _eliminate_only(parser, "eliminate_only", "Ablation: instead of the reduction of the volume, only eliminate ULDs by inserting their boxes into the others", {"eliminate_only"});
@@ -728,6 +760,13 @@ int main(int argc, char** argv){
 	if(_reduce_new) reduce_new=_reduce_new.Get();
 	if(_theta) theta=_theta.Get();
 	if(_restarts) restarts=_restarts.Get();
+	string loader=_loader? _loader.Get() : "bsg";
+	if(loader!="bsg" && loader!="grasp" && loader!="rvcs"){ cerr << "unknown loader: " << loader << endl; return 1; }
+	random_loader=(loader!="bsg");
+	clpState::volume_eval=(loader=="grasp");
+	if(loader=="grasp") P.max_bl=1;
+	if(_grasp_d) grasp_d=_grasp_d.Get();
+	if(_seed) rng.seed(_seed.Get());
 	if(_must_w) must_w=_must_w.Get();
 	origin_only = !_corner_anchor;
 	Space::origin_anchor = origin_only;
@@ -870,7 +909,7 @@ int main(int argc, char** argv){
 	cout << "stats scratch " << st_scratch << " priority " << st_priority << " ruin " << st_ruin
 		<< " useful_scratch " << su_scratch << " useful_priority " << su_priority << " useful_ruin " << su_ruin
 		<< " passes " << st_pass << " tries " << st_try << " elim " << st_elim << " new1 " << st_new1
-		<< " new2 " << st_new2 << " fail " << st_fail << " useful_restarts " << n_restart_useful << " t_insert " << tm_insert << " t_new " << tm_new << " new_loads " << st_newload << " bsg_loads " << n_bsg << " t_gen " << tm_gen << " t_search " << tm_search << endl;
+		<< " new2 " << st_new2 << " fail " << st_fail << " useful_restarts " << n_restart_useful << " t_insert " << tm_insert << " t_new " << tm_new << " new_loads " << st_newload << " bsg_loads " << n_bsg << " constr " << n_constr << " t_gen " << tm_gen << " t_search " << tm_search << endl;
 
 	if(_output){
 		ofstream out(_output.Get().c_str());

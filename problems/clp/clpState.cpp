@@ -70,6 +70,7 @@ static bool corners_supported(const Block& b, long x, long y, const vector<clpSt
 	return true;
 }
 double clpState::cog_penalty=0.0;
+bool clpState::volume_eval=false;
 double clpState::must_w=0.0;
 vector<int> clpState::must, clpState::must_init;
 
@@ -171,7 +172,7 @@ int clpState::eval_space(int isp, VCS_Function& vcs, int n) const{
 		}
 	}
 
-	vcs.set_space(*this, sp);
+	if(!volume_eval) vcs.set_space(*this, sp);
 
 	//las mejores n acciones ordenadas de peor a mejor (en caso de empate,
 	//la evaluada primero se considera peor)
@@ -189,7 +190,7 @@ int clpState::eval_space(int isp, VCS_Function& vcs, int n) const{
 		any=true;
 		//umbral: evaluacion que hay que superar para entrar a las n mejores
 		double threshold = ((int)ranked.size()<n)? -HUGE_VAL : ranked.front().eval;
-		double eval = vcs.eval(*this, *b, sp, x, y, z, threshold);
+		double eval = volume_eval? (double) b->getOccupiedVolume() : vcs.eval(*this, *b, sp, x, y, z, threshold);
 		if(eval>0 && cog_greedy>0.0 && uld)
 			eval /= 1.0 + cog_greedy*cog_violation_with(*b, x, y, z);
 		if(eval>0 && must_w>0.0){
@@ -228,6 +229,22 @@ int clpState::get_best_actions(ActionEvaluator* evl, list< Action* >& bactions, 
 		return bactions.size();
 	}
 	return 0;
+}
+
+Action* clpState::random_action(VCS_Function& vcs, double d, mt19937& rng) const{
+	while(cont.spaces.size()>0){
+		int isp = cont.top_space();
+		ranked.clear();
+		if(!eval_space(isp, vcs, 64)) continue;
+		if(ranked.empty()) return NULL;
+		//ranked: de peor a mejor
+		double limit = (1.0-d)*ranked.back().eval;
+		size_t first=0;
+		while(ranked[first].eval < limit) first++;
+		const Ranked& r = ranked[first + rng()%(ranked.size()-first)];
+		return new clpAction(*r.b, r.sp, r.x, r.y, r.z);
+	}
+	return NULL;
 }
 
 bool clpState::locate(const Block& b, const Space& sp, long& x, long& y, long& z, bool* supported) const{
